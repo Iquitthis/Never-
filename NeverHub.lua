@@ -815,7 +815,7 @@ local T = {
 
 local MISC_IMAGE = "rbxassetid://120931571546328"
 local themeImages = {}
-local DW, DH   = 720, 464
+local DW, DH   = 680, 440
 local SIDE_W   = 52
 local topH     = 58
 local gap      = 10
@@ -1009,7 +1009,7 @@ round(logo, 12)
 
 new("TextLabel", {
     Size = UDim2.fromOffset(220, 24), Position = UDim2.fromOffset(68, 8),
-    BackgroundTransparency = 1, Text = "NEVER HUB",
+    BackgroundTransparency = 1, Text = "DASH COMP",
     Font = T.brand, TextSize = 18, TextColor3 = T.accent, TextXAlignment = Enum.TextXAlignment.Left,
 }, top)
 
@@ -1180,7 +1180,12 @@ local tMisc  = addTab("misc",  "MISC",  iconLogo)
 local tSkins = addTab("skins", "SKINS", iconSkin, true)
 local tPlayer = addTab("player", "PLAYER", iconMisc)
 local tConfig = addTab("config", "CONFIG", iconConfig)
-selectTab("misc")
+
+-- Dash Comp keeps the Player/Combat feature set; other legacy tabs are hidden.
+tMisc.btn.Visible = false
+tSkins.btn.Visible = false
+tConfig.btn.Visible = false
+selectTab("player")
 
 local opened = false
 
@@ -2142,7 +2147,7 @@ if type(getgenv) == "function" and getgenv().BombadoUnload then pcall(getgenv().
         MIN_AIR_TIME     = 0.13,
         DIVE_WINDOW      = 0.25,
     }
-    local State = { auto = false, manual = false, visualTurn = true, bombado = false }
+    local State = { auto = false, manual = false, visualTurn = true, bombado = false, dashIndicator = true }
 
     local function flatDir(fromPos, toPos)
         local d = Vector3.new(toPos.X - fromPos.X, 0, toPos.Z - fromPos.Z)
@@ -2335,6 +2340,7 @@ if type(getgenv) == "function" and getgenv().BombadoUnload then pcall(getgenv().
 
     local MoveMod, origRead, hookedRead, Controller
     local dive, airSince, fallback = nil, nil, nil
+    local indicatorDir, indicatorUntil = nil, 0
     local lastRead = 0
 
     local function clientModule(folder, name)
@@ -2363,6 +2369,8 @@ if type(getgenv) == "function" and getgenv().BombadoUnload then pcall(getgenv().
         table.insert(input.jumpEvents, true)
         if not input.isJumpHeld then table.insert(input.jumpEvents, false) end
         input.move = Vector2.new(d.dir.X, d.dir.Z)
+        indicatorDir = d.dir
+        indicatorUntil = os.clock() + 0.35
     end
 
     local function installDive()
@@ -2427,6 +2435,8 @@ if type(getgenv) == "function" and getgenv().BombadoUnload then pcall(getgenv().
         if t and punchToward(self, sim.isEngine and punchDir or t.dir) then
             local at = math.max(os.clock() + CFG.DIVE_DELAY, airSince + CFG.MIN_AIR_TIME)
             dive = { at = at, expires = at + CFG.DIVE_WINDOW, dir = t.dir }
+            indicatorDir = t.dir
+            indicatorUntil = at + CFG.DIVE_WINDOW
         end
         return true
     end
@@ -2485,6 +2495,55 @@ if type(getgenv) == "function" and getgenv().BombadoUnload then pcall(getgenv().
     toggle(pMan, "Aimed manual punch", State.manual, function(v) State.manual = v end)
     toggle(pMan, "Turn character (visual only)", State.visualTurn, function(v) State.visualTurn = v end)
 
+    local indicatorGui, indicatorLabel
+    do
+        local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+        if playerGui then
+            indicatorGui = Instance.new("BillboardGui")
+            indicatorGui.Name = "DashCompDirectionIndicator"
+            indicatorGui.Size = UDim2.fromOffset(54, 54)
+            indicatorGui.StudsOffset = Vector3.new(0, 4, 0)
+            indicatorGui.AlwaysOnTop = true
+            indicatorGui.Enabled = false
+            indicatorGui.Parent = playerGui
+
+            indicatorLabel = Instance.new("TextLabel")
+            indicatorLabel.BackgroundTransparency = 1
+            indicatorLabel.Size = UDim2.fromScale(1, 1)
+            indicatorLabel.Font = Enum.Font.GothamBlack
+            indicatorLabel.Text = "▲"
+            indicatorLabel.TextColor3 = T.accent
+            indicatorLabel.TextStrokeTransparency = 0.2
+            indicatorLabel.TextScaled = true
+            indicatorLabel.Parent = indicatorGui
+        end
+    end
+    toggle(pMan, "Dash direction indicator", State.dashIndicator, function(v)
+        State.dashIndicator = v
+        if not v and indicatorGui then indicatorGui.Enabled = false end
+    end)
+
+    connect(RunService.RenderStepped, function()
+        if not indicatorGui or not indicatorLabel then return end
+        local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+        local visible = State.dashIndicator and indicatorDir ~= nil
+            and os.clock() <= indicatorUntil and root ~= nil
+        indicatorGui.Enabled = visible
+        if not visible then
+            if os.clock() > indicatorUntil then indicatorDir = nil end
+            return
+        end
+
+        indicatorGui.Adornee = root
+        local camera = workspace.CurrentCamera
+        if camera then
+            local dir = indicatorDir
+            local right = dir:Dot(camera.CFrame.RightVector)
+            local up = dir:Dot(camera.CFrame.UpVector)
+            indicatorLabel.Rotation = math.deg(math.atan2(-right, up))
+        end
+    end)
+
     local lastStatus
     local function setStatus(s)
         if s ~= lastStatus then lastStatus = s; statusLbl.Text = "Status: " .. s end
@@ -2533,8 +2592,9 @@ if type(getgenv) == "function" and getgenv().BombadoUnload then pcall(getgenv().
     task.spawn(installHook)
 
     function PlayerFeat.stop()
-        State.auto, State.manual, State.bombado = false, false, false
-        dive = nil
+        State.auto, State.manual, State.bombado, State.dashIndicator = false, false, false, false
+        dive, indicatorDir, indicatorUntil = nil, nil, 0
+        if indicatorGui then pcall(function() indicatorGui:Destroy() end) end
         if MoveMod and origRead and rawget(MoveMod, "Read") == hookedRead then
             pcall(function() MoveMod.Read = origRead end)
         end
